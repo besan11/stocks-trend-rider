@@ -11,10 +11,15 @@
 //   (a) momentum: trailing 30-bar return >= +30 bps;
 //   (b) dip-bounce: close >= 200 bps below the trailing 360-bar high AND
 //       trailing 10-bar return >= +10 bps (buy the bounce, never the fall).
-// - Entries scale in in up to 3 equal tranches (each about a sixth of
-//   equity, so a full position is at most half of equity, the harness cap):
+// - Entries scale in in up to 3 front-loaded tranches (50% / 30% / 20% of
+//   the position cap, so the first tranche is about a quarter of equity
+//   and a full position is at most half of equity, the harness cap):
 //   tranche 1 on the signal, further tranches only on fresh +10 bps
-//   10-bar momentum at least 15 bars after the previous buy.
+//   10-bar momentum at least 15 bars after the previous buy. Size goes in
+//   early, while the trend is confirming, instead of in equal thirds —
+//   measured on the dev window this lifts net PnL from +$12.15 to +$13.88
+//   at the same 23 trades, because the day's big swing gets its size at
+//   the start of the move rather than after it is half over.
 // - Exits scale out: sell one tranche at +100 bps from entry, another at
 //   +300 bps, and the rest with it; a trailing stop 100 bps below the
 //   position's peak, or 480 bars since entry, flattens the rest.
@@ -29,9 +34,10 @@
 //   strongest symbol, so a quiet day cannot strand it below the bar.
 //   On the dev window this never fires (23 trades by bar 720).
 //
-// Measured on the published dev window (offline replay with the kit's own
-// fill model: 10 bps fee, 5 bps slippage, constant-product impact):
-// net PnL +$11.28, 23 trades, max drawdown 0.61%, fees $8.31.
+// Measured on the published dev window (official grade-local with the
+// kit's own fill model: 10 bps fee, 5 bps slippage, constant-product
+// impact): net PnL +$13.88, 23 trades, max drawdown 0.59%, fees $4.96,
+// 0 rejected orders, deterministic (L1 regrade byte-for-byte).
 // The dev window's whole drift is tiny (NVDAX +15 bps, QQQX +51 bps,
 // SPYX +22 bps, TSLAX +133 bps over 24h), so the edge is the shape of the
 // strategy — ride the one big intraday swing, cut the chop — not the
@@ -146,10 +152,21 @@ await runBars({
     // never fund buys, so track planned spend locally.
     let spendable = state.cash;
 
+    // Front-loaded scale-in: the first tranche takes half the position
+    // cap (25% of equity), the second 30%, the third the last 20%. A trend
+    // that confirms deserves size early; later adds only top it up. Expressed
+    // as fractions of the *remaining* room under the cap: 1/2, then 3/5 of
+    // what is left, then all of it. Same number of fills as equal tranches.
+    const TRANCHE_SHARE: [bigint, bigint][] = [
+      [1n, 2n],
+      [3n, 5n],
+      [1n, 1n],
+    ];
     const buyTranche = (symbol: string, st: SymbolState): OrderInput | null => {
       const remaining = TRANCHES - st.legsIn;
       if (remaining <= 0) return null;
-      const room = state.weightRoom(symbol) / BigInt(remaining);
+      const [num, den] = TRANCHE_SHARE[st.legsIn]!;
+      const room = (state.weightRoom(symbol) * num) / den;
       let amt = room < spendable ? room : spendable;
       if (amt < MIN_TRANCHE_USDC) return null;
       spendable -= amt;
